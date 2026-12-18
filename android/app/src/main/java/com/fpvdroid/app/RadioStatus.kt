@@ -139,6 +139,7 @@ class RadioStatus private constructor(s: JSONObject) {
     val hdzero = s.optString("kind") == "hdzero"
     val watchMsps = s.num("watch_msps")
     /** 40 MS/s kept dropping out: watching at 20. */
+    val usbUnstable = s.optBoolean("usb_unstable")
     val fallback = s.optBoolean("fallback")
     /** The gain is left to the app, and the one the adapter has now, dB (it goes down while the stream is clipped). */
     val gainAuto = s.optBoolean("gain_auto")

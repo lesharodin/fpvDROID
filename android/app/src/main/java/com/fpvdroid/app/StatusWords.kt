@@ -54,7 +54,11 @@ internal class StatusWords(private val ctx: Context) {
             if (streaming) ctx.getString(R.string.stats_rate, st.watchMsps) else null,
         ).joinToString(SEP)
         val radio = listOfNotNull(
-            if (st.fallback) usb + " " + str(R.string.stats_fallback) else usb,
+            when {
+                st.usbUnstable -> usb + " " + str(R.string.stats_usb_unstable)
+                st.fallback -> usb + " " + str(R.string.stats_fallback)
+                else -> usb
+            },
             if (streaming && st.gainAuto) ctx.getString(R.string.stats_gain, st.gainDb) else null,
             ctx.getString(R.string.stats_processing, st.load * 100),
             ctx.getString(R.string.stats_dropped, st.streamDropped + st.queueDropped + st.decodeDropped),   // anywhere on the way

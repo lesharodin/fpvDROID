@@ -13,7 +13,7 @@ export function parseStatus(json) {
   const w = o.watch ?? (o.mode === 'watch' && o.video ? {
     ...o.video, kind: o.kind, mhz: o.watch_hz / 1e6, bars: bars(o.snr_db),
     antennas: a?.diversity === 'off' ? 1 : 2, dropped: o.hdz?.dropped ?? o.decode_dropped,
-    usb: o.wedged ? 'unstable' : o.fallback ? 'fallback' : 'ok',
+    usb: o.wedged || o.usb_unstable ? 'unstable' : o.fallback ? 'fallback' : 'ok',
     picture: (o.picture_poor ?? o.video.holding) ? 'poor' : 'ok',
   } : null);
   const paths = o.ant_snr_db ?? (a ? [a.snr_a, a.snr_b] : []);

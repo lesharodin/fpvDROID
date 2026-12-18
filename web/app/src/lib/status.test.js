@@ -84,3 +84,10 @@ test('fpvDROID native watch, antennas and pilots', () => {
   expect(s.frameAgeMs).toBe(20);
   expect(s.pilots[0].bars).toBe(3);
 });
+
+test('USB restart warning expires independently of analog fallback', () => {
+  const st = {mode: 'watch', watch_hz: 5806000000, video: {locked: true}};
+  expect(parseStatus({...st, usb_unstable: true}).watch.usb).toBe('unstable');
+  expect(parseStatus({...st, usb_unstable: false, fallback: true}).watch.usb).toBe('fallback');
+  expect(parseStatus(st).watch.usb).toBe('ok');
+});

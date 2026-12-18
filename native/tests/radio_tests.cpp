@@ -68,15 +68,27 @@ static void fallback_restarts() {
   FP p;
   CHECK(!p.active() && p.rate_for(1) == 1 && p.rate_for(2) == 2);
   p.watch_started(1000);
-  // any number of them inside the grace: a stream that starts badly is left alone
-  for (int64_t t = 1000; t < 1000 + FP::kGraceMs; t += 300) CHECK(!p.stream_restarted(t, k40));
-  CHECK(!p.active());
-  // after it, the third within the window
-  const int64_t g = 1000 + FP::kGraceMs;
+  // The first three restarts count even during the lost-block startup grace.
+  const int64_t g = 1000;
   CHECK(!p.stream_restarted(g, k40));
   CHECK(!p.stream_restarted(g + 2000, k40));
   CHECK(p.stream_restarted(g + FP::kWindowMs, k40));  // the first is still (just) inside the window
   CHECK(p.active() && p.rate_for(1) == 2 && p.rate_for(2) == 2);
+}
+
+static void fault_window_reports_without_changing_rate() {
+  for (const double fs : {k20, k40}) {
+    FP p;
+    p.watch_started(0, fs == k20);  // analog 20 or HDZero 40
+    for (int t : {100, 200, 300, 400}) CHECK(!p.stream_restarted(t, fs));
+    CHECK(!p.active());
+    CHECK(p.unstable(5200));
+    CHECK(!p.unstable(5201));
+    p.watch_ended();
+    p.watch_started(5300);
+    CHECK(!p.stream_restarted(5301, k40));
+    CHECK(!p.unstable(5301));
+  }
 }
 
 static void fallback_restarts_spread_out() {
@@ -1198,6 +1210,35 @@ static std::vector<cf> feed(Combiner &c, const TwoPaths &t, size_t from = 0, siz
   return out;
 }
 
+// A has the stronger signal, but it is 10 MHz away from the desired carrier on B.
+static void combiner_measures_at_the_tuned_carrier() {
+  for (const double shift : {-6e6, 6e6}) {
+    TwoPaths t;
+    std::mt19937 rng(31);
+    std::normal_distribution<float> noise(0, 20);
+    for (size_t i = 0; i < 16 * kBank; ++i) {
+      auto tone = [&](double hz, float level) {
+        return std::polar(level, float(2 * M_PI * hz / k40 * (i % 20))) + cf(noise(rng), noise(rng));
+      };
+      t.a.push_back(tone(shift > 0 ? shift - 10e6 : shift + 10e6, 1000));
+      t.b.push_back(tone(shift, 500));
+    }
+    for (bool best : {true, false}) {
+      Combiner c(k40);
+      c.reset(k40, best, shift);
+      const auto out = feed(c, t);
+      const auto stats = c.take_stats();
+      CHECK(stats.snr_b_db > stats.snr_a_db + 10);
+      if (best) CHECK(stats.active == 1);
+      else CHECK(stats.b_share > 0.9);
+      // The output keeps the original carrier frequency.
+      cf phase{};
+      for (size_t i = out.size() - kBank; i < out.size(); ++i) phase += out[i] * std::conj(out[i - 1]);
+      CHECK(std::abs(std::arg(phase) - 2 * M_PI * shift / k40) < 0.02);
+    }
+  }
+}
+
 static void combiner_starts_with_no_offset() {
   Combiner c(40e6);
   const Combiner::Stats s = c.take_stats();
@@ -1638,6 +1679,7 @@ int main(int argc, char **argv) {
   decoder_helps_by_name();
   decoder_helps_not_by_other_names();
   combiner_starts_with_no_offset();
+  combiner_measures_at_the_tuned_carrier();
   combiner_measures_the_offset();
   combiner_flat_picture_keeps_what_it_has();
   combiner_keeps_a_measured_offset_per_rate();
@@ -1653,6 +1695,7 @@ int main(int argc, char **argv) {
   steps_settle_then_capture();
   steps_start_over_after_a_gap_but_not_for_ever();
   fallback_restarts();
+  fault_window_reports_without_changing_rate();
   fallback_restarts_spread_out();
   fallback_only_from_40();
   fallback_lost_blocks();

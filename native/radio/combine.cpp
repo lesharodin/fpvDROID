@@ -64,11 +64,15 @@ __attribute__((always_inline)) inline std::array<float, 4> sums(const float *x, 
 
 Combiner::Combiner(double fs) : _fs(fs), _lag(0) {}
 
-void Combiner::reset(double fs, bool select) {
+void Combiner::reset(double fs, bool select, double shift_hz) {
   const Kept kept = _kept;
   *this = Combiner(fs);
   _kept = kept;
   _kept.select = select;
+  _offset_band = fs == 40e6 && std::abs(shift_hz) > 1;
+  if (_offset_band)
+    for (int j = 0; j < 4; ++j)
+      _carrier[j] = std::polar(1.f, static_cast<float>(-2 * M_PI * shift_hz * j / fs));
   for (const KnownLag &k : _kept.lags)
     if (k.fs > 0 && std::abs(k.fs - fs) < 1) {
       _lag = k.lag;
@@ -272,6 +276,37 @@ void Combiner::block(cf *a, const cf *b, size_t n) {
 // handed each of those samples so, A's real and imaginary parts and B's.
 template <class Keep>
 Combiner::Moments Combiner::moments(const float *x, const float *y, size_t n, const float *dc, Keep keep) {
+  // Kepyur 8d4cc73: measure both paths around the tuned carrier. A common rotation
+  // cancels out of the powers and cross product, so its phase restarts every four
+  // samples. Keep the original full-rate samples for decoding and gain control.
+  if (_offset_band && n >= 4) {
+    float a[kBlock / 2], b[kBlock / 2];
+    for (size_t i = 0; i < n / 4; ++i) {
+      float ar = 0, ai = 0, br = 0, bi = 0;
+      for (size_t j = 0; j < 4; ++j) {
+        const size_t k = 4 * i + j;
+        const float xr = x[2*k] - dc[0], xi = x[2*k+1] - dc[1];
+        const float yr = y[2*k] - dc[2], yi = y[2*k+1] - dc[3];
+        keep(k, xr, xi, yr, yi);
+        const float r = _carrier[j].real(), t = _carrier[j].imag();
+        ar += xr*r - xi*t;
+        ai += xr*t + xi*r;
+        br += yr*r - yi*t;
+        bi += yr*t + yi*r;
+      }
+      a[2*i] = ar; a[2*i+1] = ai;
+      b[2*i] = br; b[2*i+1] = bi;
+    }
+    for (size_t i = n - n % 4; i < n; ++i)
+      keep(i, x[2*i]-dc[0], x[2*i+1]-dc[1], y[2*i]-dc[2], y[2*i+1]-dc[3]);
+    constexpr float zero[4]{};
+    return full_moments(a, b, n / 4, zero, [](size_t, float, float, float, float) {});
+  }
+  return full_moments(x, y, n, dc, keep);
+}
+
+template <class Keep>
+Combiner::Moments Combiner::full_moments(const float *x, const float *y, size_t n, const float *dc, Keep keep) {
   const size_t whole = n - n % kLanes;
   const float dcar = dc[0], dcai = dc[1], dcbr = dc[2], dcbi = dc[3];
   float s2a[kLanes] = {}, s4a[kLanes] = {}, s2b[kLanes] = {}, s4b[kLanes] = {}, scr[kLanes] = {}, sci[kLanes] = {};
@@ -329,6 +364,12 @@ __attribute__((always_inline)) inline std::complex<double> Combiner::phase() con
 
 // The block in take_stats(): each path's SNR, the stream out's (snrc), and B's share of that.
 __attribute__((always_inline)) inline void Combiner::tally(double snra, double snrb, double snrc, double share) {
+  // Four coherent samples improve measured SNR by four. Report wideband SNR.
+  if (_offset_band) {
+    snra *= 0.25;
+    snrb *= 0.25;
+    snrc *= 0.25;
+  }
   _sa += snra;
   _sb += snrb;
   _sc += snrc;

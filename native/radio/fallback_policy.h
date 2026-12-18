@@ -93,18 +93,16 @@ private:
 //    above as well), kDrops of them within kWindowMs. At 40 MS/s a bank is 205 us, ~4900 of them a second,
 //    and each one lost takes 3 lines out of the picture. A host that stalls now and then loses one to three a
 //    minute, at most four at one go: left alone. kDrops in the window is two a second kept up.
-// Neither counts in the first kGraceMs of a watch. On some hosts a fresh stream starts badly for a while: a
-// Pixel 8 Pro loses the run at bank 51-55 for one to four seconds, a restart each time, before it keeps up for
-// good. A link that cannot carry 40 MS/s goes on restarting past the grace, and still falls back.
-// And none at all once a stream that had fallen back wedged at 20 MS/s for good (the receiver stopped: the wedge
+// Restarts count from the first bank. Only dropped blocks have a startup grace period.
+// Fallback is disabled once a stream that had fallen back wedged at 20 MS/s for good (the receiver stopped: the wedge
 // was back straight after being freed): on such a host 20 MS/s is worse than a 40 MS/s that restarts, so there is
 // no more falling back for as long as this object lives (adapter_opened() keeps that).
 // A third kind of evidence needs no grace: a 40 MS/s watch whose receiver gives up altogether (its stream failed
 // five starts in a row without a bank). The app then opens the adapter again, and a fallback that the open
-// cleared would never get past the grace, so the watch would go round for ever. Such a stop falls back at once,
+// cleared would never get a bank, so the watch would go round for ever. Such a stop falls back at once,
 // and that fallback holds over the reopens until the watch rate is set anew (watch_rate_set()). Not after a
 // wedge, nor once the falling back has been given up.
-// A watch that may not fall back (HDZero's: it is only ever decoded at 40 MS/s) takes no evidence of any kind.
+// HDZero reports instability but cannot fall back.
 // What these rules were measured against on the phones is in patches/c2h-wedge.md ("The app's fallback").
 //
 // The lost blocks are also counted at every sample rate, and in a watch that may not fall back, for late_busy(): how
@@ -151,11 +149,12 @@ public:
 
   // ---- the DSP thread
   // A new watch: nothing counted yet, the grace runs from now. may_fall_back false: its stream is measured for
-  // late_busy() alone, and nothing it shows takes it, or a later watch, to 20 MS/s.
+  // late_busy() and unstable(), and nothing it shows takes it, or a later watch, to 20 MS/s.
   void watch_started(int64_t now_ms, bool may_fall_back = true);
   void watch_ended();                  // the radio left the watch for another mode
   // The stream restarted during a watch at fs. True: fall back now (active() from here on).
   bool stream_restarted(int64_t now_ms, double fs);
+  bool unstable(int64_t now_ms) const;
   // The receiver's count of lost blocks is due: read it and call blocks_lost(). Asked with every bank of a watch.
   bool poll_due(int64_t now_ms);
   // lost_total: the receiver's count, which only ever rises. load: the busier processing thread's share of its
@@ -191,7 +190,18 @@ private:
   int64_t _t0_ms = 0;                                 // when the watch began
   int64_t _next_poll_ms = 0;
   int64_t _first_ms = -1;                             // the first poll of this watch's stream (-1: none yet)
-  std::deque<int64_t> _restarts;                      // the restarts that count, the last kWindowMs of them
+  // Kepyur FaultWindow. All access under _m, including status reads.
+  struct FaultWindow {
+    std::deque<int64_t> times;
+    void clear() { times.clear(); }
+    void add(int64_t now_ms) {
+      times.push_back(now_ms);
+      if (times.size() > kFaults) times.pop_front();
+    }
+    bool unstable(int64_t now_ms) const {
+      return times.size() == kFaults && now_ms - times.front() <= kWindowMs;
+    }
+  } _faults;
   std::deque<Mark> _marks;                            // each poll's, the last kWindowMs of them
   LostBlocksRule _spells;                             // the same polls of a 40 MS/s stream that may fall back
 };

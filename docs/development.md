@@ -136,7 +136,9 @@ it, a picture that has stopped), full size or in the preview, colour bars show t
   (on by default): blocks of an HDZero picture received too weakly to trust keep the picture before for a frame or
   two instead of flashing; off saves up to 14 % of the decoder's work ([HDZero](#hdzero), hiding blocks received badly).
 - **Signal** — sample rate (40 MS/s, or 20 for a USB link that cannot carry 40; the app also falls back by
-  itself when 40 keeps restarting or losing blocks past the first 10 s of watching, and stops doing so for the
+  itself after three restarts in five seconds from the start of an analog watch, or sustained block losses
+  after the first 10 s. HDZero and 20 MS/s watches report USB instability without changing rate. Automatic
+  fallback stops for the
   session once 20 has locked up on that phone, where 20 is the worse of the two), diversity (Combine, the default:
   both antennas combined, fit two, though a missing one drops out by itself, and on a signal too weak to weigh them
   by, the one that has the picture is used alone; it adds about half again to the work of one of the two processing
@@ -1395,6 +1397,14 @@ kind of a symbol and whether it brings picture cells, the mode the frames say an
 On the phone (2026-12-06) a VTX in 720p60 gave 60 fps, and the app's recordings of one in 540p90 crop and in 1080p30
 are what those modes were measured on: `hdz_replay` (kepyur's tool, here with the modes and `--osd-font` to draw the
 OSD as the app does) decodes such a recording on a PC.
+
+### Offset tuning and diversity
+
+At 40 MS/s with offset tuning, Best and Combine estimate signal quality around the requested carrier.
+Both paths use the bank's actual frequency offset. Four rotated samples form one measurement at 10 MS/s.
+The decoder still receives the full sample rate. The radio tests use a stronger interferer 10 MHz away
+and check both signs of the tuning offset. A restart is a stream generation change during a watch.
+A physical USB disconnect still goes through the adapter recovery path.
 
 ## Web version
 

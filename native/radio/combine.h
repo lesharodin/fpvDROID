@@ -78,7 +78,7 @@ public:
   // with another offset has it replaced at its first clear measurement.
   // select: the cleaner path alone (as above) from here on, or combining (false, as a Combiner starts); without
   // it, the one in use.
-  void reset(double fs, bool select);
+  void reset(double fs, bool select, double shift_hz = 0);
   void reset(double fs) { reset(fs, _kept.select); }
   bool select() const { return _kept.select; }
   // The samples of the next process() do not follow on from the last one's (banks lost in between, or the stream
@@ -141,7 +141,9 @@ private:
   void select_out(cf *out, const cf *from, size_t n);
   // what the two have in common
   template <class Keep>
-  static Moments moments(const float *x, const float *y, size_t n, const float *dc, Keep keep);
+  static Moments full_moments(const float *x, const float *y, size_t n, const float *dc, Keep keep);
+  template <class Keep>
+  Moments moments(const float *x, const float *y, size_t n, const float *dc, Keep keep);
   Power estimate(const Moments &m, double kn);
   std::complex<double> phase() const;
   void tally(double snra, double snrb, double snrc, double share);
@@ -162,6 +164,8 @@ private:
   int _alone = 0;        // the path used alone (0 = A, 1 = B); while a signal is read, the one weighted the more
   // time offset between the paths
   double _fs;
+  bool _offset_band = false;
+  cf _carrier[4]{};  // 40 MS/s: one 10 MHz measurement interval
   int _lag;                    // B leads A by this many samples
   bool _lag_measured = false;
   cf _tail_a[kMaxLag] = {}, _tail_b[kMaxLag] = {};  // each path's last samples of the previous process()

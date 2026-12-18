@@ -133,6 +133,7 @@
     <string name="stats_usb2" translatable="false">USB 2</string>
     <string name="stats_rate">%1$.0f MS/s</string>
     <!-- after the rate, when the radio fell back from 40 to 20 by itself -->
+    <string name="stats_usb_unstable">(USB unstable)</string>
     <string name="stats_fallback">(40 kept dropping out)</string>
     <string name="stats_gain">gain %1$.0f dB</string>
     <string name="stats_processing">processing %1$.0f%%</string>

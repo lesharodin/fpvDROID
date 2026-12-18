@@ -48,7 +48,7 @@ void FallbackPolicy::watch_started(int64_t now_ms, bool may_fall_back) {
   _t0_ms = now_ms;
   _next_poll_ms = now_ms;  // the first block of the watch gives the count to measure from
   _first_ms = -1;
-  _restarts.clear();
+  _faults.clear();
   _marks.clear();
   _spells.reset();
 }
@@ -58,12 +58,12 @@ void FallbackPolicy::watch_ended() {
   _watching = false;
   _may_fall_back = true;
   _first_ms = -1;
-  _restarts.clear();
+  _faults.clear();
   _marks.clear();
   _spells.reset();
 }
 
-// Evidence towards a fallback is only taken at 40 MS/s, after the grace, in a watch that may fall back, and while
+// Lost-block evidence towards a fallback is only taken at 40 MS/s, after the grace, in a watch that may fall back, and while
 // falling back is still allowed.
 bool FallbackPolicy::counts(int64_t now_ms, double fs) const {
   return fs == 40e6 && _may_fall_back && !_disabled && now_ms - _t0_ms >= kGraceMs;
@@ -71,19 +71,23 @@ bool FallbackPolicy::counts(int64_t now_ms, double fs) const {
 
 void FallbackPolicy::fall_back(Fallback to) {
   if (_fb != Fallback::Held) _fb = to;  // a held fallback stays held, whatever else is seen
-  _restarts.clear();
+  _faults.clear();
   _marks.clear();  // the 20 MS/s stream is measured from its own first block
   _spells.reset();
   _first_ms = -1;
 }
 
+bool FallbackPolicy::unstable(int64_t now_ms) const {
+  std::lock_guard<std::mutex> l(_m);
+  return _watching && _faults.unstable(now_ms);
+}
+
 bool FallbackPolicy::stream_restarted(int64_t now_ms, double fs) {
   std::lock_guard<std::mutex> l(_m);
-  if (!counts(now_ms, fs)) return false;
-  _restarts.push_back(now_ms);
-  while (now_ms - _restarts.front() > kWindowMs) _restarts.pop_front();
-  if (static_cast<int>(_restarts.size()) < kFaults) return false;
-  KP_LOGW("radio: 40 MS/s restarted %zu times in %lld s: watching at 20 MS/s from now on", _restarts.size(),
+  if (!_watching) return false;
+  _faults.add(now_ms);
+  if (fs != 40e6 || !_may_fall_back || _disabled || !_faults.unstable(now_ms)) return false;
+  KP_LOGW("radio: 40 MS/s restarted %d times in %lld s: watching at 20 MS/s from now on", kFaults,
           static_cast<long long>(kWindowMs / 1000));
   fall_back(Fallback::Evidence);
   return true;

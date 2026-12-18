@@ -510,7 +510,7 @@ void Radio::new_front_end(const Bank &b) {
   _fe = std::make_shared<FrontEnd>(b.fs, b.shift_hz, _gate.sink(), o, _picture.load(), _gate.keeper());
   _fe_fs = b.fs;
   _fe_shift = b.shift_hz;
-  _combiner.reset(b.fs);
+  _combiner.reset(b.fs, _bank_diversity == Diversity::Best, b.shift_hz);
   _repair.new_stream();
 }
 
