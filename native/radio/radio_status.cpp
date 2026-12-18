@@ -67,6 +67,7 @@ std::string Radio::status_json() {
     (_hdz ? _hdz->status() : HdzWatch::Status()).json(o);
   } else {
     o << ",\"decode_load\":" << num(_dload);
+    if (_mode == Mode::Watch) o << ",\"picture_poor\":" << (_analog_poor ? "true" : "false");
     if (_mode == Mode::Watch && _snr_db >= 0) o << ",\"snr_db\":" << num(_snr_db);
     // locked: there is a picture. Most lines find their hsync, or the signal is too weak for that and the decoder
     // holds its grid by the fold of the lines (holding; lock is then the few lines that still find theirs).

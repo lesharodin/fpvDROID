@@ -35,6 +35,7 @@
 #include "recording.h"
 #include "steps.h"
 
+#include "picture_grade.h"
 using namespace kp;
 
 static int g_checks = 0, g_failed = 0;
@@ -1596,7 +1597,35 @@ static void decoder_helps_not_by_other_names() {
   }
 }
 
+static void test_picture_grade() {
+  PictureGrade lo(4.f, 6.f);  // lower is worse (analog sync_snr)
+  lo.add(10, 1, 0), lo.add(10, 1, 600);
+  CHECK(!lo.poor());
+  lo.add(3, 1, 700), lo.add(3, 1, 1200);
+  CHECK(lo.poor());
+  lo.add(5, 1, 1300), lo.add(5, 1, 1800);
+  CHECK(lo.poor());
+  lo.add(7, 1, 1900), lo.add(7, 1, 2400);
+  CHECK(!lo.poor());
+  lo.add(3, 1, 2500), lo.add(3, 0, 2600);
+  CHECK(!lo.poor());
+  lo.reset(), lo.add(1, 1, 3000);
+  CHECK(!lo.poor());
+  PictureGrade hi(0.15f, 0.10f);  // higher is worse (HDZero damaged share)
+  hi.add(0.f, 9, 0), hi.add(1.f, 1, 500);
+  CHECK(!hi.poor());
+  hi.add(1.f, 3, 600), hi.add(0.f, 1, 1100);
+  CHECK(hi.poor());
+  // no readings for a while (the picture was lost): what came before is forgotten, poor with it
+  hi.add(1.f, 1, 1200);                       // a window opened before the gap ...
+  hi.add(0.f, 1, 1200 + 3 * PictureGrade::kWindowMs);
+  CHECK(!hi.poor());                         // ... is not closed with the readings after it
+  hi.add(0.f, 1, 1200 + 4 * PictureGrade::kWindowMs);
+  CHECK(!hi.poor());
+}
+
 int main(int argc, char **argv) {
+  test_picture_grade();
   if (argc > 1 && std::strcmp(argv[1], "--time") == 0) {
     time_combiner();
     return 0;

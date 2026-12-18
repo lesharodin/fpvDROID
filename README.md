@@ -5,6 +5,9 @@
 
 fpvDROID turns an Android phone into an FPV VRX. Plug a cheap USB Wi-Fi adapter with the RTL8812BU chip into the phone, and watch 5.8Ghz analog or HDZero video feeds.
 
+The [browser version](docs/development.md#web-version) supports analog, HDZero and live Spectrum
+in desktop Chrome or Edge. Open Channels → Spectrum to inspect the band and tune a carrier.
+
 Glass to glass latency, measured with a 240fps camera:
 - 9ms first pixel
 - 17ms average

@@ -8,6 +8,7 @@
 #include <stdexcept>
 
 #include "log.h"
+#include "picture_grade.h"
 #include "receiver.h"
 #include "spectrum.h"
 #include "stream88xx.h"
@@ -256,11 +257,22 @@ void Radio::tune(double hz, int rate_sel, bool watching, Kind kind) {
 
 // The four mode calls do nothing on a radio that is not open, and that is decided under the lock open() and
 // close() set _open under: a call that races a close cannot leave the closed radio in its mode.
-void Radio::scan(double prefer_hz, Kind prefer_kind) {
+void Radio::stop_scan() {
+  std::lock_guard<std::mutex> l(_m);
+  if (_mode != Mode::Scan) return;
+  const auto w = _pilots.watch_after_scan(_resume_hz / 1e6, _resume_kind);
+  _watch_hz = w.mhz * 1e6;
+  _watch_kind = w.kind;
+  _mode = w.mhz > 0 ? Mode::Watch : Mode::Idle;
+  _mode_epoch++;
+}
+
+void Radio::scan(double prefer_hz, Kind prefer_kind, int systems) {
   std::lock_guard<std::mutex> l(_m);
   if (!_open) return;
   _resume_hz = prefer_hz > 0 ? prefer_hz : _mode == Mode::Watch ? _watch_hz : 0;
   _resume_kind = prefer_hz > 0 ? prefer_kind : _watch_kind;
+  _scan_systems = systems;
   _mode = Mode::Scan;
   _mode_epoch++;
   // the status says "scan" from here on: its progress with it, not what the scan before left (the DSP thread
@@ -569,6 +581,8 @@ void Radio::measure_snr(const std::vector<cf> &iq, double fs, double shift_hz, i
 void Radio::decode_loop() {
   boost_thread("decode");
   CoreKeeper cores("decode", _fast_cores);
+  PictureGrade grade(7.f, 9.f);
+  int64_t graded_ms = 0;
   std::shared_ptr<FrontEnd> cur;
   double busy = 0;
   int64_t t0 = now_ms();
@@ -578,6 +592,8 @@ void Radio::decode_loop() {
     const auto ta = std::chrono::steady_clock::now();
     if (blk.fe != cur) {
       cur = blk.fe;
+      grade.reset();
+      _analog_poor = false;
       _frames_at_last = 0;
       _fps_t0_ms = now_ms();
     }
@@ -586,6 +602,11 @@ void Radio::decode_loop() {
     busy += std::chrono::duration<double>(std::chrono::steady_clock::now() - ta).count();
     _decq.recycle(std::move(blk));
     const int64_t t = now_ms();
+    if (t - graded_ms >= 100) {
+      graded_ms = t;
+      if (const float snr = cur->stats().sync_snr; snr > 0) grade.add(snr, 1, t);
+      _analog_poor = grade.poor();
+    }
     if (t - _fps_t0_ms >= 1000) {
       const auto s = cur->stats();
       std::lock_guard<std::mutex> l(_m);
@@ -681,7 +702,8 @@ void Radio::scan_step_done() {
   const double centre = _steps.centre_hz();  // the samples are centred on the hardware centre, not the request
   next_step();
   const std::vector<cf> x = _humps.empty() ? std::vector<cf>() : _steps.iq();
-  const auto humps = _humps;
+  auto humps = _humps;
+  if (!(_scan_systems & 1)) humps.clear();
   std::vector<Pilot> found;
   for (const auto &h : humps) {
     const auto vc = check_video(x.data(), x.size(), kFs, h.offset_hz);
@@ -716,7 +738,7 @@ void Radio::scan_step_done() {
       KP_LOGI("scan: %.1f MHz taken as a copy of %.1f MHz", c.mhz, c.of_mhz);
   }
   // the analog plan done: HDZero's channels where it saw something wide, then the end
-  if (done && current && !start_hdz_steps()) finish_scan();
+  if (done && current && (!(_scan_systems & 2) || !start_hdz_steps())) finish_scan();
 }
 
 // After a scan: the pilot watched before, if this scan saw it, else the strongest it saw; nothing seen, the one asked

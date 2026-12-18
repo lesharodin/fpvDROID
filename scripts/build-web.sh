@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The web version: libusb (Emscripten/WebUSB backend) -> fpvdroid.{js,wasm} -> the site in build/web/site.
+# The web version: libusb (Emscripten/WebUSB backend) -> fpvdroid.{js,wasm}, the page (web/app) -> the site in build/web/site.
 # Run inside nix-shell (or nix-shell --arg web true). Serve it locally with: node web/serve.mjs
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -15,15 +15,26 @@ cmake --install "$OUT/libusb" >/dev/null
 
 # devourer finds libusb with pkg-config; emcmake passes EM_PKG_CONFIG_PATH on, and nix's pkg-config wrapper reads
 # its per-platform variable instead of PKG_CONFIG_PATH
-EM_PKG_CONFIG_PATH=$OUT/prefix/lib/pkgconfig PKG_CONFIG_PATH_x86_64_unknown_linux_gnu=$OUT/prefix/lib/pkgconfig \
+PKG_CONFIG_PATH=$OUT/prefix/lib/pkgconfig EM_PKG_CONFIG_PATH=$OUT/prefix/lib/pkgconfig PKG_CONFIG_PATH_x86_64_unknown_linux_gnu=$OUT/prefix/lib/pkgconfig \
   emcmake cmake -S "$ROOT/web" -B "$OUT/wasm" -G Ninja -DCMAKE_BUILD_TYPE=Release -DLIBUSB_PREFIX="$OUT/prefix" \
   -DMIPS_AS="$(tool as)" -DMIPS_LD="$(tool ld)" -DMIPS_OBJCOPY="$(tool objcopy)" >/dev/null
 cmake --build "$OUT/wasm" --target fpvdroid
 
-rm -rf "$OUT/site"
-cp -r "$ROOT/web/site" "$OUT/site"
-cp "$OUT/wasm/fpvdroid.js" "$OUT/wasm/fpvdroid.wasm" "$OUT/site/"
-cp "$ROOT/third_party/wifi-sdr/web/site/wsdr_bulkin.js" "$OUT/site/"  # the stream's bulk-IN reader (worker.js)
-# the build's commit, shown in ?debug
-echo "export const BUILD = '$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo dev)';" >"$OUT/site/build.js"
+# the page (web/app, Svelte) into $OUT/site; the radio (worker.js, wsdr_bulkin.js, fpvdroid.js, fpvdroid.wasm) under r/BUILD/: a URL per
+# build, so a cache or CDN can never pair one build's fpvdroid.js with another's wasm
+export FPVDROID_BUILD=$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo dev)
+BUILD=$FPVDROID_BUILD
+npm ci --prefix "$ROOT/web/app" --no-audit --no-fund
+npm run build --prefix "$ROOT/web/app"
+cp "$ROOT/web/app/LICENSE" "$ROOT/web/app/THIRD_PARTY_NOTICES.md" "$OUT/site/"
+mkdir -p "$OUT/site/r/$BUILD"
+mv "$OUT/site/worker.js" "$OUT/site/r/$BUILD/"
+cp "$OUT/wasm/fpvdroid.js" "$OUT/wasm/fpvdroid.wasm" "$ROOT/third_party/wifi-sdr/web/site/wsdr_bulkin.js" "$OUT/site/r/$BUILD/"
+echo "export const BUILD = '$BUILD';" >"$OUT/site/build.js"
+# the service worker: its cache is named by the build (and a new sw.js per deploy is how browsers find the update);
+# it caches every file of the site for offline use
+sed -i.bak "s/__FPVDROID_BUILD__/$BUILD/" "$OUT/site/sw.js"
+rm "$OUT/site/sw.js.bak"
+(cd "$OUT/site" && find . -type f ! -name precache.json ! -name sw.js ! -name '*.LICENSE' | sed 's|^\./||' | sort |
+  node -e 'const f = require("fs").readFileSync(0, "utf8").trim().split("\n"); process.stdout.write(JSON.stringify({ build: process.argv[1], files: ["./", ...f] }))' "$BUILD") >"$OUT/site/precache.json"
 ls -la "$OUT/site"

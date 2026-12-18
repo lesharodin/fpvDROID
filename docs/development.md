@@ -1398,10 +1398,21 @@ OSD as the app does) decodes such a recording on a PC.
 
 ## Web version
 
-The same receiver in Chrome or Edge on a computer (Windows, macOS, Linux): plug the adapter in, click Connect,
-fly with the monitor as the video receiver. It is the app's own decoder compiled to WebAssembly, talking to the
-adapter over WebUSB, and it watches at 20 MS/s (what WebUSB can carry). It is not hosted anywhere: build it with
-`scripts/build-web.sh` and serve it with `node web/serve.mjs` ([Build](#build)). Firefox and Safari have no WebUSB.
+The browser build uses fpvDROID's radio, analog and HDZero decoders, and spectrum analyser.
+Chrome and Edge on desktop need WebUSB, WebAssembly JSPI, and cross-origin isolation.
+Use the same pinned submodules as Android. From the project root run
+
+```sh
+nix-shell --arg web true --run scripts/build-web.sh
+node web/serve.mjs
+```
+
+Open http://127.0.0.1:8080/ and connect one supported adapter. Add `?fake` to try the controls
+with simulated data or `?debug` for receiver diagnostics. Run `npm test --prefix web/app` after the build.
+For hosting, serve the contents of `build/web/site/` over HTTPS at a directory URL with a trailing slash.
+Use `application/wasm` for WASM and send `Cross-Origin-Opener-Policy: same-origin` and
+`Cross-Origin-Embedder-Policy: require-corp`. The service worker caches one build at a time for offline use
+and can supply isolation after a reload when a static host cannot set these headers.
 
 - **Windows:** swap the adapter's driver for WinUSB once with [Zadig](https://zadig.akeo.ie/) (Options → List All
   Devices → the adapter, e.g. "802.11ac NIC" with USB ID 2357 0115 → WinUSB → Replace Driver). The page has the same steps under
@@ -1409,9 +1420,19 @@ adapter over WebUSB, and it watches at 20 MS/s (what WebUSB can carry). It is no
 - **Linux:** keep `rtw88_8822bu` off the card and give your user access (a udev rule for its USB ID).
 - **macOS:** nothing to set up.
 
-On screen: the OSD pill (channel, frequency, SNR, decode → screen latency) can be dragged, ✕ / **O** hides it;
-⚙ (top right) has Scan and the channels the last scan found (click one to watch it); full screen bottom right or
-**F**.
+Press **C** for channels and **F** for full screen. Scan both systems together or select one.
+Analog starts at 20 MS/s. Enable 40 MS/s in Settings for offset tuning on a fast USB 3 link.
+The displayed latency estimates the interval from sampling to canvas drawing and excludes the display panel.
+
+**Channels → Spectrum** starts a continuous sweep in place of video. Select a band and move the cursor
+or choose a carrier. The graph shows dB over the noise floor. Gaps are bins the radio has yet to visit.
+Recognised Wi-Fi and digital links have labels. Only analog and HDZero can be watched.
+Back or Escape resumes the previous channel. DVR and IQ export remain Android features.
+
+The Svelte app and WebUSB bridge are adapted from [Kepyur 8d4cc73](https://github.com/gilankpam/kepyur/tree/8d4cc732b6685929552ec60aa09b050910bb7b41).
+See `web/app/LICENSE` and `web/app/THIRD_PARTY_NOTICES.md`. The analog filter includes bcecfcc and eb7db1c.
+The poor-picture warning uses 8d4cc73's thresholds for sync quality and damaged HDZero blocks.
+The fpvDROID radio keeps its own gain control, stream recovery, recording and HDZero pipeline.
 
 ## Layout
 
@@ -1461,7 +1482,7 @@ On screen: the OSD pill (channel, frequency, SNR, decode → screen latency) can
   `DvrFolder` (the clips' folder: counted, opened).
 - `patches/` — Play RX's changes to wifi-sdr and devourer, applied to the submodules by the build
   (`native/cmake/patches.cmake`; by hand: `scripts/apply-patches.sh`).
-- `web/` — the web version (`fpvdroid_web.cpp` + `site/`). `scripts/` — build and phone helpers.
+- `web/` — the web version (`fpvdroid_web.cpp` + `app/`). `scripts/` — build and phone helpers.
 
 ## Build
 

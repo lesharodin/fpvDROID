@@ -614,6 +614,7 @@ void keep(const uint8_t *unit, const Hide &hide, size_t n, const UnitParse &p, D
   }
   const float colour = p.colour[0] + p.colour[1];
   const bool whole[2] = {p.luma[0] + colour > hide.limit, p.luma[1] + colour > hide.limit}, any = whole[0] || whole[1];
+  hide.damaged[n] = uint8_t(whole[0] + whole[1]);
   if (!(any || own[0] > hide.colour || own[1] > hide.colour)) {  // nothing: shown as it came, and remembered
     std::memcpy(was, unit, U);
     std::memset(age, 0, 4);

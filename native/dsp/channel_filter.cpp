@@ -60,12 +60,27 @@ void ChannelFilter::steer(const Sync &s, double seconds) {
     }
     return;
   }
-  // (no depth worth the name seen yet: as wide as for the transmitter that swings widest, which costs the others
-  // some of the gain and breaks no picture)
-  const float by_levels = _depth >= kMinDepth ? std::clamp(std::round(kDepths * _depth), kMinMhz, kMaxMhz) : kMaxMhz;
-  const float by_spectrum = _tip_reach > 0 ? std::min(std::round(2 * (_tip_reach + kTipRoomMhz)), kMaxMhz) : 0.f;
+  // A depth from clean lines (Sync::depth_ref) is the transmitter's own, and the filter goes by it alone, smoothed
+  // like the levels. It follows the lines within a few of them, and where a fade ends it read 1.4 to 1.6 MHz for a
+  // few ms on a transmitter of 1.12 (flights, 2026-12-17): the deepest seen kept that for a minute, the filter 9 to
+  // 11 MHz wide where 7 fits. And the spectrum had the tip 1.5 MHz further out than it was on a signal 6 to 9 dB over
+  // the noise (a recording with noise added: 10 MHz for 7, 1.6 to 2.1 dB of picture lost). Those two are for a
+  // watch that has had no clean lines yet. (No depth worth the name either: kUnknownMhz, and wider only where the
+  // spectrum shows the tip further out.)
+  if (s.depth_ref > 0)
+    _ref = _ref > 0 ? _ref + static_cast<float>(std::min(1.0, seconds / kSmoothS)) * (s.depth_ref - _ref) : s.depth_ref;
+  const bool known = _ref >= kMinDepth;
+  const float d = known ? _ref : _depth;
+  const float by_levels = d >= kMinDepth ? std::clamp(std::round(kDepths * d), kMinMhz, kMaxMhz) : kUnknownMhz;
+  const float by_spectrum =
+      !known && _tip_reach > 0 ? std::min(std::round(2 * (_tip_reach + kTipRoomMhz)), kMaxMhz) : 0.f;
   const float w = std::max(by_levels, by_spectrum);
+  _by_levels.store(by_levels, std::memory_order_relaxed);
+  _by_spectrum.store(by_spectrum, std::memory_order_relaxed);
   if (width <= 0 || std::fabs(w - width) >= 2) want.width = w;
+  if (want.width != width)
+    KP_LOGI("channel filter: %.0f -> %.0f MHz (levels %.0f, spectrum %.0f, clean depth %.2f)", width, want.width,
+            by_levels, by_spectrum, _ref);
   if (width <= 0 || std::fabs(_at - want.centre) > 0.5f) want.centre = std::round(_at * 4) / 4;
   _want.store(want, std::memory_order_relaxed);
 }
@@ -100,6 +115,8 @@ bool ChannelFilter::steer_acquiring(const Sync &s, double seconds, Shape &want) 
     // place where that is the mean's.)
     if (want.width <= 0) {
       want.width = kMaxMhz;
+      _by_levels.store(0, std::memory_order_relaxed);
+      _by_spectrum.store(0, std::memory_order_relaxed);
       _noise.set_noisy();
     }
     want.centre = c;

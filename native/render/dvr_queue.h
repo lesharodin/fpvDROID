@@ -1,6 +1,10 @@
 // One clip's decoded pictures (analog or HDZero), between the decode thread and the DVR's input worker.
 #pragma once
+#ifdef __APPLE__
+#include <semaphore>
+#else
 #include <semaphore.h>
+#endif
 
 #include <array>
 #include <atomic>
@@ -27,10 +31,14 @@ public:
   };
 
   DvrQueue(int width, int height) : _width(width), _height(height) {
+#ifndef __APPLE__
     sem_init(&_wake, 0, 0);
+#endif
     for (auto &p : _slots) p.rgbx = std::make_shared<std::vector<uint8_t>>(size_t(width) * height * 4);
   }
+#ifndef __APPLE__
   ~DvrQueue() { sem_destroy(&_wake); }
+#endif
   DvrQueue(const DvrQueue &) = delete;
   DvrQueue &operator=(const DvrQueue &) = delete;
 
@@ -38,6 +46,14 @@ public:
   // has passed. What woke it is for the reader to look at (front(), changed): a wake that comes between its look and
   // its sleep cuts the sleep short instead of being lost. wake() is a semaphore's post, an atomic add with a futex
   // wake only while the reader sleeps: the decode thread never waits in it.
+#ifdef __APPLE__
+  // macOS lacks sem_timedwait and unnamed POSIX semaphores.
+  void wait_for(std::chrono::nanoseconds left) {
+    if (left.count() > 0) _wake.try_acquire_for(left);
+    while (_wake.try_acquire()) {}
+  }
+  void wake() { _wake.release(); }
+#else
   void wait_for(std::chrono::nanoseconds left) {
     if (left > std::chrono::nanoseconds::zero()) {
       // (sem_timedwait counts on the wall clock: a jump in it makes this one sleep shorter or longer)
@@ -53,6 +69,7 @@ public:
     }
   }
   void wake() { sem_post(&_wake); }
+#endif
 
   // The decoder's finished picture (PictureKeeper), its storage swapped for the next slot's when that slot is free;
   // a picture of another size (another standard, or HDZero mode) ends the clip instead (changed).
@@ -100,6 +117,10 @@ private:
   const int _width, _height;
   std::array<Picture, kSlots> _slots;
   std::atomic<unsigned> _read{0}, _write{0};
+#ifdef __APPLE__
+  std::counting_semaphore<> _wake{0};
+#else
   sem_t _wake;
+#endif
 };
 }  // namespace kp

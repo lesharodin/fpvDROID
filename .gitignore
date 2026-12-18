@@ -11,3 +11,5 @@ local.properties
 logs/
 rec/
 docs/superpowers/
+
+web/app/node_modules/

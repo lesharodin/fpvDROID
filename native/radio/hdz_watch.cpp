@@ -1,4 +1,5 @@
 #include "hdz_watch.h"
+#include "picture_grade.h"
 
 #include <algorithm>
 #include <chrono>
@@ -452,6 +453,8 @@ void HdzWatch::decode_loop() {
   Picture picture;
   // Settings::hide: what each block of the picture was last shown from and how long it has been kept (blocks.h
   // Hide), while hiding is on
+  PictureGrade grade(0.45f, 0.30f);
+  uint64_t dropped = 0;
   hdz::HideState hidden;
   bool hiding = false;
   RowPair rows(_setup.fast_cores, _repins);
@@ -483,7 +486,11 @@ void HdzWatch::decode_loop() {
       _frames(out);
       if (finished) {  // (a frame is counted at its last rows)
         decoded++;
-        _last_frame_ms = ms_now();
+        const auto now = ms_now();
+        _last_frame_ms = now;
+        if (hide) grade.add(hidden.damaged_share(m), 1, now);
+        else grade.reset();
+        _poor = grade.poor();
         picture.offer(_keep, out);
       }
       load.add(since_s(ta));
@@ -492,6 +499,14 @@ void HdzWatch::decode_loop() {
     if (const double dt = load.second(); dt > 0) {
       _fps = static_cast<float>((decoded - decoded_at_last) / dt);
       decoded_at_last = decoded;
+      uint64_t total;
+      {
+        std::lock_guard<std::mutex> l(_fm);
+        total = _stat.dropped;
+      }
+      if (total > dropped) grade.add(1.f, total - dropped, ms_now());
+      dropped = total;
+      _poor = grade.poor();
       if (cores.look()) _repins++;
     }
   }
@@ -504,6 +519,7 @@ HdzWatch::Status HdzWatch::status() const {
   s.active = _active;
   s.switches = _switches;
   s.fps = _fps;
+  s.poor = _poor;
   const int64_t last = _last_frame_ms;
   s.frame_age_ms = last < 0 ? -1 : ms_now() - last;
   s.load_b = _load_b, s.load_fe = _load_fe, s.load_eq = _load_eq, s.load_decode = _load_decode;
@@ -526,6 +542,7 @@ HdzWatch::Status HdzWatch::status() const {
   s.undecoded = hdz::undecoded_mode(_osd);
   s.aspect = hdz::picture_aspect(*s.fe.mode, _osd);
   s.link_packets = _osd.packets, s.link_bad = _osd.bad;
+  if (_osd.have_status) s.vtx_temp = _osd.status[6];
   s.osd_cols = _osd.cols, s.osd_rows = _osd.rows;
   // ("BTFL"; ff ff ff ff without one. Bytes off the air: only what a JSON string takes as it is)
   for (int i = 1; i < 5 && _osd.have_status; i++)
@@ -541,6 +558,7 @@ void HdzWatch::Status::json(std::ostream &o) const {
   if (fe.locked) o << ",\"snr_db\":" << num(std::max(fe.ant_snr_db[0], fe.ant_snr_db[1]));
   // the keys an analog watch's "video" has; locked: a picture is coming
   const bool pic = picture();
+  o << ",\"picture_poor\":" << yes(pic && poor);
   o << ",\"video\":{\"locked\":" << yes(pic) << ",\"holding\":false,\"lock\":" << (pic ? 1 : 0)
     << ",\"std\":\"" << std_name() << "\",\"rate\":" << rate() << ",\"fps\":" << num(fps)
     << ",\"acquisitions\":0,\"losses\":0,\"rephases\":0"
@@ -563,7 +581,7 @@ void HdzWatch::Status::json(std::ostream &o) const {
     << ",\"resample_b\":" << num(load_b) << ",\"fe_dropped\":" << dropped_fe << ",\"eq_dropped\":" << dropped_eq
     << ",\"decode_dropped\":" << dropped_decode << ",\"repins\":" << repins << "}";
   o << ",\"link\":{\"packets\":" << link_packets << ",\"bad\":" << link_bad << ",\"fc\":\"" << fc
-    << "\",\"cols\":" << osd_cols << ",\"rows\":" << osd_rows << "}";
+    << "\",\"cols\":" << osd_cols << ",\"vtx_temp\":" << vtx_temp << ",\"rows\":" << osd_rows << "}";
 }
 
 std::string HdzWatch::Status::log() const {

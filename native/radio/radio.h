@@ -72,7 +72,12 @@ public:
 
   // Then watch prefer_hz (as prefer_kind) if this scan finds it (or, with nothing found, anyway), else the strongest
   // this scan finds; pilots from earlier scans do not count. prefer_hz 0: the pilot being watched.
-  void scan(double prefer_hz = 0, Kind prefer_kind = Kind::Analog);
+  void scan(double prefer_hz = 0, Kind prefer_kind = Kind::Analog, int systems = 3);
+  void stop_scan();
+  hdz::Osd screen() const {
+    std::lock_guard<std::mutex> l(_m);
+    return _mode == Mode::Watch && _watch_kind == Kind::Hdz && _hdz ? _hdz->screen() : hdz::Osd{};
+  }
   // Tune to hz and decode it as `kind`: analog (the settings below that say "watch" are analog's) or HDZero (always
   // at 40 MS/s, the hardware centre on the grid point nearest the channel). Needs no scan, and nothing has to be
   // there.
@@ -203,6 +208,7 @@ private:
   // (kWatchDepth40 in radio.cpp)
   void tune(double hz, int rate_sel, bool watching = false, Kind kind = Kind::Analog);
   void begin_watch();
+  std::atomic<int> _scan_systems{3};  // bit 0 analog, bit 1 HDZero
   void begin_scan();
   void begin_sweep();
   void begin_test();
@@ -356,6 +362,7 @@ private:
   int64_t _load_t0_ms = 0;
   uint64_t _status_ticks = 0;
   // video stats for status
+  std::atomic<bool> _analog_poor{false};
   DecoderStats _vstats;
   uint64_t _frames_at_last = 0;
   int64_t _fps_t0_ms = 0;

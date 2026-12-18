@@ -56,6 +56,7 @@ struct Hide {
   uint8_t *age;    // 4 each: frames in a row its two luma blocks, its Cb and its Cr have been kept (kHideNothing: none)
   uint8_t *shown;  // mode.unit.cells() each: its cells as each of those blocks was last shown
   uint8_t *came;   // the same: a colour block's cells as they last came, where it was kept instead
+  uint8_t *damaged;  // 1 each: how many of its two 8 x 8 halves were past `limit` (0 to 2), kept or not
   float limit = kHideLimit, colour = kHideColour;
 };
 // A Hide's memory: that of the last picture decoded with it, of whichever mode.
@@ -66,15 +67,23 @@ class HideState {
   Hide from(const Mode &mode, int row0, float limit = kHideLimit, float colour = kHideColour) {
     if (&mode != mode_) clear(), mode_ = &mode;
     const size_t u = size_t(row0) * mode.units, c = size_t(mode.unit.cells()) * u;
-    return {age_.data() + 4 * u, shown_.data() + c, came_.data() + c, limit, colour};
+    return {age_.data() + 4 * u, shown_.data() + c, came_.data() + c, damaged_.data() + u, limit, colour};
+  }
+  // Of the last picture of `mode` decoded with it: its 8 x 8 halves past the limit, over all of them (the apps' edges).
+  float damaged_share(const Mode &mode) const {
+    const size_t n = size_t(mode.rows) * mode.units;
+    unsigned sum = 0;
+    for (size_t i = 0; i < n; i++) sum += damaged_[i];
+    return float(sum) / float(2 * n);
   }
   // Nothing before the next picture: what is kept is decoded again from the cells it was last shown from, which are
   // of a picture long gone after one decoded without the Hide (hdz_watch.cpp: hiding off).
-  void clear() { std::fill(age_.begin(), age_.end(), kHideNothing); }
+  void clear() { std::fill(age_.begin(), age_.end(), kHideNothing), std::fill(damaged_.begin(), damaged_.end(), 0); }
 
  private:
   std::vector<uint8_t> age_ = std::vector<uint8_t>(size_t(MAX_ROWS) * kMaxUnits * 4);
   std::vector<uint8_t> shown_ = std::vector<uint8_t>(size_t(MAX_ROWS) * kMaxUnits * kMaxUnitCells), came_ = shown_;
+  std::vector<uint8_t> damaged_ = std::vector<uint8_t>(size_t(MAX_ROWS) * kMaxUnits);
   const Mode *mode_ = nullptr;
 };
 

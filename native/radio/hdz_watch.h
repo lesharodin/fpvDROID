@@ -90,13 +90,14 @@ public:
     uint64_t switches = 0;   // Best: its changes of antenna
     double level = 0, level_a = 0, level_b = 0;  // the last stretch's level (rms): the stronger antenna's, each one's
     float fps = 0;
+    bool poor = false;
     int64_t frame_age_ms = -1;  // since the decoder last finished a frame; -1: none yet
     double load_b = 0, load_fe = 0, load_eq = 0, load_decode = 0;  // each thread's share of its time
     uint64_t dropped_fe = 0, dropped_eq = 0, dropped_decode = 0;   // lost to each full queue, since the watch was made
     uint64_t repins = 0;     // times Android moved the front end off its core, or one of the threads off its cores
     uint64_t link_packets = 0, link_bad = 0;  // the data link: packets with both checksums right; headers that failed
     std::string fc;          // the flight controller's name as the VTX sends it ("BTFL"; none without one)
-    int osd_cols = 0, osd_rows = 0;
+    int osd_cols = 0, osd_rows = 0, vtx_temp = 0;
     // The keys every watch has in the radio's status, as HDZero fills them ("decode_load": its busiest thread after
     // the DSP thread; "snr_db"; "video": "locked" says a picture is coming, "std" std_name(), "rate" rate(), and
     // while a picture is coming and its shape is known, "aspect"; "antennas"), then its own detail: "hdz" (the
@@ -134,6 +135,10 @@ public:
   // missing: banks the stream lost between the one before and this one (BankOrder; 0: it follows on). Placeholders
   // of their length stand in for them (fill_lost), so that the symbols after them come when they are due.
   HdzLevel::Looked bank(const std::vector<uint8_t> &words, double t_sampled, uint64_t missing);
+  hdz::Osd screen() const {
+    std::lock_guard<std::mutex> l(_sm);
+    return _osd;
+  }
   Status status() const;  // any thread
   // What its full queues have lost since it was made: blocks of samples, batches of symbols and frames (Status's
   // dropped_fe + dropped_eq + dropped_decode). Any thread.
@@ -238,6 +243,7 @@ private:
   std::atomic<uint64_t> _switches{0}, _repins{0};
   std::atomic<double> _load_b{0}, _load_fe{0}, _load_eq{0}, _load_decode{0};
   std::atomic<float> _fps{0};
+  std::atomic<bool> _poor{false};
   std::atomic<int64_t> _last_frame_ms{-1};
   mutable std::mutex _fm;  // _stat (a lock of its own: the decode thread holds _sm for each frame's copy of _osd)
   hdz::Status _stat{};     // the front end's, after its last block (frontend_loop)

@@ -413,6 +413,26 @@ static void hiding_leaves_a_clean_picture() {
   }
 }
 
+// A frame's damaged share (blocks.h HideState::damaged_share): the 8 x 8 halves past the limit over all of them, 0 on
+// a clean frame; damage, not hiding: the same while the half is kept and after it is shown again; none after clear().
+static void counting_the_damaged_halves() {
+  const hdz::Mode &m = hdz::k720p60;
+  const int U = m.unit.cells(), LC = m.unit.luma;
+  std::vector<uint8_t> c, out(size_t(m.w) * m.h * 4);
+  hdztx::encode(hdztx::test_card(0, m), m, c);
+  hdz::HideState state;
+  const hdz::Hide hide = state.from(m, 0);
+  hdz::decode_frame(m, c.data(), c.size(), out.data(), nullptr, &hide);
+  CHECK(state.damaged_share(m) == 0.f);
+  for (int k = 0; k < LC; k++) c[(size_t(m.rows / 2) * m.units + 3) * U + k] |= hdz::kSignDoubt | hdz::kLevelDoubt;
+  for (int round = 1; round <= hdz::kHideFrames + 1; round++) {
+    hdz::decode_frame(m, c.data(), c.size(), out.data(), nullptr, &hide);
+    CHECK(state.damaged_share(m) == 1.f / float(2 * m.rows * m.units));
+  }
+  state.clear();
+  CHECK(state.damaged_share(m) == 0.f);
+}
+
 int main(int argc, char **argv) {
   g_verbose = argc > 1 && std::strcmp(argv[1], "-v") == 0;
   hiding_badly_received_blocks();
@@ -422,6 +442,7 @@ int main(int argc, char **argv) {
   the_doubt_knows_a_bad_carrier();
   the_carrier_noise_is_its_cells();
   hiding_leaves_a_clean_picture();
+  counting_the_damaged_halves();
   std::printf("%d checks, %d failed\n", g_checks, g_failed);
   return g_failed ? 1 : 0;
 }

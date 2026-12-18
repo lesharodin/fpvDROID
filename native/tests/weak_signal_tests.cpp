@@ -199,6 +199,28 @@ static void noisy_by_how_much_of_the_time() {
 // The channel filter goes by the sync's noise with two measures of "lately" (channel_filter.h): in within a tenth
 // of a second of a noisy sync, out only when the sync has been clean for about a second. A sync that is noisy for
 // 0.2 s and clean for 0.3 s, over and over (a signal at the edge), keeps the filter in all through.
+// A watch that began weak has no sync depth to size the filter by (the levels read too shallow): kUnknownMhz then, not
+// the widest (channel_filter.h).
+static void a_weak_start_gets_the_narrower_filter() {
+  ChannelFilter f(kFs, kFs, 0);
+  for (int i = 0; i < 100; i++) f.steer({false, 5, kTip, kTip + 0.4f, 0}, 65536 / kFs);
+  CHECK(f.width() == 8);
+}
+
+// A weak signal's levels read deeper than the transmitter's sync is: with a depth from clean lines the filter goes by
+// that, and a block in which that depth reads far too deep does not widen it; without one, by the levels.
+static void a_clean_depth_sizes_the_filter() {
+  for (const float ref : {1.15f, 0.f}) {
+    ChannelFilter f(kFs, kFs, 0);
+    float widest = 0;
+    for (int i = 0; i < 100; i++) {
+      f.steer({false, 5, kTip, kTip + 1.8f, i == 50 ? ref * 1.4f : ref}, 65536 / kFs);
+      widest = std::max(widest, f.width());
+    }
+    CHECK(widest == (ref > 0 ? 7 : 11));
+  }
+}
+
 static void the_channel_filter_stays_through_a_wavering_sync() {
   ChannelFilter f(kFs, kFs, 0);
   const double block = 65536 / kFs;
@@ -890,6 +912,8 @@ static const TestCase kCases[] = {
     KP_CASE(the_fold_finds_the_hsync),
     KP_CASE(acquisition_by_pulses_and_by_fold),
     KP_CASE(noisy_by_how_much_of_the_time),
+    KP_CASE(a_weak_start_gets_the_narrower_filter),
+    KP_CASE(a_clean_depth_sizes_the_filter),
     KP_CASE(the_channel_filter_stays_through_a_wavering_sync),
     KP_CASE(the_grid_is_held_through_a_fade),
     KP_CASE(a_weak_signal_from_the_start),

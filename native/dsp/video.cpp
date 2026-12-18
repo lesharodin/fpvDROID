@@ -902,6 +902,8 @@ DecoderStats FrontEnd::stats() const {
   if (_chan) {
     s.filter_mhz = _chan->width();
     s.filter_centre = _chan->in_use().centre;
+    s.filter_levels = _chan->by_levels();
+    s.filter_spectrum = _chan->by_spectrum();
     s.filter_changes = _chan->changes();
   }
   return s;

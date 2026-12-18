@@ -112,10 +112,19 @@ public:
   // on another thread may still have samples from before it in hand: as many as wait between the two.)
   Shape in_use() const { return _used.load(std::memory_order_relaxed); }
   uint64_t changes() const { return _changes.load(std::memory_order_relaxed); }  // times it came in, went out or was retuned
+  // The width each rule last asked for (MHz), for the log: by the sync depth, and by the tip in the spectrum (0: it
+  // asked for none; both 0 with the filter in: acquisition's)
+  float by_levels() const { return _by_levels.load(std::memory_order_relaxed); }
+  float by_spectrum() const { return _by_spectrum.load(std::memory_order_relaxed); }
 
 private:
   static constexpr float kOn = 24, kOff = 36, kDepths = 6, kMinMhz = 7, kMaxMhz = 13;
   static constexpr float kMinDepth = 1.0f;  // MHz: a sync depth below any transmitter's (they are 1.3 to 2.0)
+  // The width with no depth seen yet (a watch that began weak). kMaxMhz let so much noise in that a signal at the
+  // edge was mostly sparkles: a recorded R4 VTX 2 dB under the noise had 22 % of its lines find their hsync at 13 MHz,
+  // 41 % at 8 and 45 % at 7. Not kMinMhz: a transmitter that swings wider keeps a little room where the spectrum
+  // shows no carrier to widen it by.
+  static constexpr float kUnknownMhz = 8;
   // While acquiring (see above): a mean this far off the middle (MHz) puts the filter there, and none further than
   // kAcqReach; the filter is given up after kAcqGiveUpS without a lock, and not put in again for kAcqRestS. (Not
   // acquire.h's kAcqS: that is how long a stretch is.)
@@ -140,6 +149,7 @@ private:
   // What steer() wants and retune() takes, and what retune() took: each one value, stored and read whole.
   std::atomic<Shape> _want{}, _used{};
   std::atomic<uint64_t> _changes{0};
+  std::atomic<float> _by_levels{0}, _by_spectrum{0};
   // steer(): is the sync noisy (noisy: the filter is in); how long the lock has been gone; where the levels put
   // the filter's middle and the sync depth, both smoothed (_at_n: times measured); and the deepest sync depth seen
   NoisyLatch _noise{kOn, kOff};
@@ -152,6 +162,7 @@ private:
     double on_for = 0, rest = 0;
   } _acq;
   float _at = 0, _now = 0, _depth = 0, _tip_reach = 0;  // (_tip_reach: the farthest tip_reach() lately)
+  float _ref = 0;  // Sync::depth_ref, smoothed (0: none yet)
   int _at_n = 0;
   // retune(), run(): the filter in use, its taps, the stream's last kHistory samples (I and Q), and a chunk
   // through the filter

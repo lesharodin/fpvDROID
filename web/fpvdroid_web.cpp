@@ -1,17 +1,25 @@
-// fpvDROID web: the page's side of the radio. A dedicated worker (web/site/worker.js) hosts this module;
-// fpvDROID's Radio (native/radio) runs on pthreads exactly as on Android and the desktop.
+// fpvdroid web: the page's side of the radio. A dedicated worker (web/app/public/worker.js) hosts this module;
+// fpvdroid's Radio (native/radio) runs on pthreads exactly as on Android and the desktop.
 //
-// Threads: Radio's own (USB stream, DSP, decode), a command thread and a 500 ms status tick are pthreads.
+// Threads: Radio's own (USB stream, DSP, decode), a command thread, a 250 ms status tick and a 50 ms OSD poll are pthreads.
 // libusb forwards their USB calls to the module's main thread (the worker's), which must never block: the
 // exports below only queue work. Events and frames go to the worker with MAIN_THREAD_ASYNC_EM_ASM.
 //
-// Commands (one line of text each), every one answered by a "reply" event:
-//   usb3                 switch an 8812BU at USB 2 to USB 3 (it re-enumerates); text = wifi-sdr's result name
-//   open                 bring the adapter up (~3 s) and watch at 20 MS/s (WebUSB cannot carry 40)
+// Commands (one line of text each, as com.fpvdroid.app.Native), every one answered by a "reply" event:
+//   usb3                       switch an 8812BU at USB 2 to USB 3 (it re-enumerates); text = wifi-sdr's result name
+//   open                       bring the adapter up (~3 s); HDZero watches at 40 MS/s Wide or 20 MS/s Narrow
 //   close | idle
-//   scan [MHZ]           scan, then watch MHZ if found (or anyway), else the pilot being watched / the strongest
-//   watch MHZ
-//   test RATE_SEL SECS   stream test (?debug)
+//   scan SYSTEMS HZ KIND       scan (1 analog, 2 HDZero, 3 both), then watch the pilot at HZ/KIND if listed, ...
+//   sweep LO HI                repeat over a span in MHz
+//   spectrum LO HI             snapshot the same span, including detected signals
+//   stop                       end a scan now
+//   watch HZ KIND              tune and decode as KIND (0 analog, 1 HDZero)
+//   channels                   text = the standard channels, [{"name":"R1","mhz":5658}, ...]
+//   diversity 1|2              combine / best, from the next watch
+//   comb 0|1                   NTSC chroma comb, from the next watch
+//   watchrate 1|2              analog watch at 40 / 20 MS/s, from the next watch (Settings' Analog at 40 MS/s)
+//   test RATE_SEL SECS         stream test (?debug)
+// Events: "status" every 250 ms; "osd" (HDZero, cols, rows, cells) whenever the watched VTX's screen changes.
 #include <emscripten.h>
 #include <emscripten/threading.h>
 #include <libusb.h>
@@ -29,6 +37,7 @@
 #include <thread>
 
 #include "radio.h"
+#include "spectrum.h"
 #include "receiver.h"
 #include "usbmode.h"
 
@@ -61,7 +70,8 @@ void reply(const std::string &cmd, bool ok, const std::string &text) {
           jstr(text) + "}");
 }
 
-// Decoder thread. One frame in flight to the page (it acks after painting); the rest are skipped.
+// Decoder thread. One frame in flight to the worker (it draws it on the page's OffscreenCanvas, frees it and acks);
+// the rest are skipped.
 void on_frame(const kp::Frame &f) {
   if (g_frame_busy.exchange(true)) {
     g_skipped++;
@@ -69,12 +79,16 @@ void on_frame(const kp::Frame &f) {
   }
   const size_t px = static_cast<size_t>(f.width) * f.height;
   auto *p = static_cast<uint32_t *>(std::malloc(px * 4));
-  const auto *s = reinterpret_cast<const uint32_t *>(f.data);
-  for (size_t i = 0; i < px; i++) p[i] = s[i] | 0xff000000u;  // RGBX -> opaque RGBA
+  if (!p) { g_frame_busy = false; return; }
+  f.copy_rows(reinterpret_cast<uint8_t *>(p), 0, f.height);
+  for (size_t i = 0; i < px; i++) p[i] |= 0xff000000u;  // RGBX -> opaque RGBA
+  // Estimate sample-to-canvas delay at the middle of the incoming lines.
+  const double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+  const double sampled = (f.times.t_first + f.times.t_last) * 0.5;
+  const double age = sampled > 0 && sampled <= now ? (now - sampled) * 1000 : 0;
   g_sent++;
-  // Date.now(): the same clock on every thread and on the page (performance.now() is per thread)
-  MAIN_THREAD_ASYNC_EM_ASM({ Module.onFrame(HEAPU8.slice($0, $0 + $1 * $2 * 4), $1, $2, $3); _free($0); }, p,
-                           f.width, f.height, emscripten_date_now());
+  // Date.now(): the same clock on every thread (performance.now() is per thread). worker.js frees p.
+  MAIN_THREAD_ASYNC_EM_ASM({ Module.onFrame($0, $1, $2, $3); }, p, f.width, f.height, emscripten_date_now() - age);
 }
 
 std::string port_path(libusb_device *d) {
@@ -112,16 +126,31 @@ std::string usb3() {
   return std::string(wsdr::usb3_switch_name(r)) + (detail.empty() ? "" : ": " + detail);
 }
 
+std::string channels_json() {
+  std::string o = "[";
+  for (const auto &c : kp::fpv_channels())
+    o += std::string(o.size() > 1 ? "," : "") + "{\"name\":\"" + c.name + "\",\"mhz\":" +
+         std::to_string(static_cast<int>(c.mhz)) + "}";
+  return o + "]";
+}
+
+kp::Kind kind_of(int k) { return k == 1 ? kp::Kind::Hdz : kp::Kind::Analog; }
+
 void run(const std::string &line) {
   std::istringstream in(line);
   std::string op;
   in >> op;
+  // reads the command's numbers; false (and a "bad arguments" reply) if one is missing or not a number
+  auto args = [&](auto &...v) {
+    if ((in >> ... >> v)) return true;
+    reply(op, false, "bad arguments");
+    return false;
+  };
   try {
     if (op == "usb3") {
       reply(op, true, usb3());
     } else if (op == "open") {
       g_radio->open(-1);
-      g_radio->set_watch_rate(2);
       reply(op, true, g_radio->superspeed() ? "USB 3" : "USB 2");
     } else if (op == "close") {
       g_radio->close();
@@ -130,19 +159,54 @@ void run(const std::string &line) {
       g_radio->idle();
       reply(op, true, "idle");
     } else if (op == "scan") {
-      double mhz = 0;
-      in >> mhz;
-      g_radio->scan(mhz * 1e6);
+      int systems = 0, kind = 0;
+      double hz = 0;
+      if (!args(systems, hz, kind)) return;
+      g_radio->scan(hz, kind_of(kind), systems);
       reply(op, true, "scanning");
+    } else if (op == "stop") {
+      g_radio->stop_scan();
+      reply(op, true, "stopped");
     } else if (op == "watch") {
-      double mhz = 0;
-      in >> mhz;
-      g_radio->watch(mhz * 1e6);
+      double hz = 0;
+      int kind = 0;
+      if (!args(hz, kind)) return;
+      g_radio->watch(hz, kind_of(kind));
       reply(op, true, "watching");
+    } else if (op == "channels") {
+      reply(op, true, channels_json());
+    } else if (op == "diversity") {
+      int d = 0;
+      if (!args(d)) return;
+      g_radio->set_diversity(d == 1 ? kp::Diversity::Combine : kp::Diversity::Best);
+      reply(op, true, std::to_string(d));
+    } else if (op == "comb") {
+      int on = 0;
+      if (!args(on)) return;
+      kp::PictureOpts opts{};
+      opts.comb = on != 0;
+      g_radio->set_picture(opts);
+      reply(op, true, on ? "on" : "off");
+    } else if (op == "watchrate") {
+      int r = 1;
+      if (!args(r)) return;
+      g_radio->set_offset_tuning(r == 1);
+      g_radio->set_watch_rate(r);
+      reply(op, true, std::to_string(r));
+    } else if (op == "sweep" || op == "spectrum") {
+      int lo, hi;
+      if (!args(lo, hi)) return;
+      if (lo < 5000 || hi > 6000 || lo >= hi) return reply(op, false, "Invalid MHz range");
+      if (op == "sweep") {
+        g_radio->sweep(lo * 1e6, hi * 1e6);
+        reply(op, true, "sweeping");
+      } else {
+        reply(op, true, g_radio->spectrum_json(lo * 1e6, hi * 1e6));
+      }
     } else if (op == "test") {
       int r = 2;
       double secs = 20;
-      in >> r >> secs;
+      if (!args(r, secs)) return;
       g_radio->stream_test(r, secs);
       reply(op, true, "stream test started");
     } else {
@@ -150,6 +214,24 @@ void run(const std::string &line) {
     }
   } catch (const std::exception &e) {
     reply(op, false, e.what());
+  }
+}
+
+// The watched HDZero VTX's OSD, to the page whenever it changes (Android polls Native.osd every 50 ms).
+void osd_loop() {
+  hdz::Osd last{};
+  unsigned gen = 0;
+  for (;;) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    const auto o = g_radio->screen();
+    if (last.cols == o.cols && last.rows == o.rows && !std::memcmp(last.cell, o.cell, sizeof o.cell)) continue;
+    last = o;
+    ++gen;
+    std::string j = "{\"ev\":\"osd\",\"gen\":" + std::to_string(gen) + ",\"cols\":" + std::to_string(o.cols) +
+                    ",\"rows\":" + std::to_string(o.rows) + ",\"cells\":[";
+    for (int r = 0; r < o.rows; r++)
+      for (int c = 0; c < o.cols; c++) j += (r || c ? "," : "") + std::to_string(o.cell[r][c]);
+    to_page(j + "]}");
   }
 }
 
@@ -172,12 +254,13 @@ EMSCRIPTEN_KEEPALIVE void kp_init() {
   }).detach();
   std::thread([] {
     for (;;) {
-      std::this_thread::sleep_for(std::chrono::milliseconds(500));
+      std::this_thread::sleep_for(std::chrono::milliseconds(250));
       to_page("{\"ev\":\"status\",\"t\":" + std::to_string(emscripten_date_now()) + ",\"sent\":" +
               std::to_string(g_sent.load()) + ",\"skipped\":" + std::to_string(g_skipped.load()) +
               ",\"st\":" + g_radio->status_json() + "}");
     }
   }).detach();
+  std::thread(osd_loop).detach();
 }
 
 EMSCRIPTEN_KEEPALIVE void kp_cmd(const char *line) {
@@ -188,7 +271,10 @@ EMSCRIPTEN_KEEPALIVE void kp_cmd(const char *line) {
   g_cv.notify_one();
 }
 
-// The page painted the last frame.
-EMSCRIPTEN_KEEPALIVE void kp_frame_ack() { g_frame_busy = false; }
+// The worker reports latency to the UI and releases the single frame slot.
+EMSCRIPTEN_KEEPALIVE void kp_frame_ack(double display_ms) {
+  (void)display_ms;
+  g_frame_busy = false;
+}
 
 }  // extern "C"
